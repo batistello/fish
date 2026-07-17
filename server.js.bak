@@ -1,0 +1,154 @@
+const express = require('express');
+const sqlite3 = require('sqlite3');
+const { open } = require('sqlite');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const path = require('path');
+
+const app = express();
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
+
+const JWT_SECRET = 'ChaveMestraRioChapeco2026'; // Chave de assinatura dos tokens
+let db;
+
+// Inicializa o Banco de Dados
+(async () => {
+    db = await open({
+        filename: './database.db',
+        driver: sqlite3.Database
+    });
+
+    // Tabela de Credenciais
+    await db.exec(`
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL
+        )
+    `);
+
+    // Tabela dos Jogadores no Mapa
+    await db.exec(`
+        CREATE TABLE IF NOT EXISTS players (
+            name TEXT PRIMARY KEY,
+            equipment TEXT NOT NULL,
+            pos_x INTEGER NOT NULL,
+            pos_y INTEGER NOT NULL,
+            target_quadrant INTEGER NOT NULL,
+            fish_small_qty INTEGER DEFAULT 0,
+            fish_small_weight REAL DEFAULT 0.0,
+            fish_leather_qty INTEGER DEFAULT 0,
+            fish_leather_weight REAL DEFAULT 0.0,
+            fish_scale_qty INTEGER DEFAULT 0,
+            fish_scale_weight REAL DEFAULT 0.0,
+            peso_total REAL DEFAULT 0.0
+        )
+    `);
+})();
+
+// Middleware de Proteção de Rotas (Verifica se está logado e quem é)
+function autenticarToken(req, res, next) {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1];
+
+    if (!token) return res.status(401).json({ message: 'Acesso negado. Faça login.' });
+
+    jwt.verify(token, JWT_SECRET, (err, decodedUser) => {
+        if (err) return res.status(403).json({ message: 'Sessão expirada ou inválida.' });
+        req.user = decodedUser;
+        next();
+    });
+}
+
+// ---------------- ROTAS DE AUTENTICAÇÃO ----------------
+
+// 1. Cadastro de novos Pescadores
+app.post('/api/register', async (req, res) => {
+    const { name, password } = req.body;
+    if (!name || !password || name.trim().length < 3 || password.length < 4) {
+        return res.status(400).json({ message: 'Nome ou senha inválidos/muito curtos.' });
+    }
+
+    try {
+        const passwordHash = await bcrypt.hash(password, 10);
+        await db.run('INSERT INTO users (name, password_hash) VALUES (?, ?)', [name.trim(), passwordHash]);
+        res.status(201).json({ message: 'Pescador cadastrado com sucesso!' });
+    } catch (error) {
+        res.status(400).json({ message: 'Este nome de pescador já está em uso.' });
+    }
+});
+
+// 2. Login
+app.post('/api/login', async (req, res) => {
+    const { name, password } = req.body;
+    const user = await db.get('SELECT * FROM users WHERE name = ?', [name.trim()]);
+
+    if (!user) return res.status(400).json({ message: 'Pescador não encontrado.' });
+
+    const senhaCorreta = await bcrypt.compare(password, user.password_hash);
+    if (!senhaCorreta) return res.status(400).json({ message: 'Senha incorreta.' });
+
+    // Gera o Token JWT contendo o nome do usuário ativo
+    const token = jwt.sign({ name: user.name }, JWT_SECRET, { expiresIn: '7d' });
+    res.json({ token, name: user.name });
+});
+
+// ---------------- ROTAS DO JOGO PROTEGIDAS ----------------
+
+// Atualizar Posição / Lançar Anzol (Corrigido para salvar no SQLite com a chave 'name')
+app.post('/api/join', autenticarToken, async (req, res) => {
+    const { equipment, pos_x, pos_y, target_quadrant } = req.body;
+    const name = req.user.name; // Pega o nome direto do Token criptografado
+
+    try {
+        const playerExist = await db.get('SELECT name FROM players WHERE name = ?', [name]);
+
+        if (playerExist) {
+            // Atualiza dados de movimento e tralha
+            await db.run(
+                'UPDATE players SET equipment = ?, pos_x = ?, pos_y = ?, target_quadrant = ? WHERE name = ?',
+                [equipment, pos_x, pos_y, target_quadrant, name]
+            );
+        } else {
+            // Cria entrada padrão do player no mapa (Corrigido incluindo a variável 'name')
+            await db.run(
+                'INSERT INTO players (name, equipment, pos_x, pos_y, target_quadrant) VALUES (?, ?, ?, ?, ?)',
+                [name, equipment, pos_x, pos_y, target_quadrant]
+            );
+        }
+        res.json({ success: true });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: 'Erro interno ao salvar movimentação.' });
+    }
+});
+
+// ---------------- ROTAS PÚBLICAS (Para renderizar o mapa) ----------------
+
+app.get('/api/map', async (req, res) => {
+    const players = await db.all('SELECT name, equipment, pos_x, pos_y, target_quadrant FROM players');
+    const river = [
+        { quadrant_id: 1, bonus_multiplier: 1.0 },
+        { quadrant_id: 2, bonus_multiplier: 1.0 },
+        { quadrant_id: 3, bonus_multiplier: 1.5 },
+        { quadrant_id: 4, bonus_multiplier: 1.0 },
+        { quadrant_id: 5, bonus_multiplier: 1.0 },
+        { quadrant_id: 6, bonus_multiplier: 1.0 }
+    ];
+    res.json({ players, river });
+});
+
+app.get('/api/bucket', async (req, res) => {
+    const { name } = req.query;
+    const bucket = await db.get('SELECT * FROM players WHERE name = ?', [name]);
+    if (!bucket) return res.status(404).json({ message: 'Balde não encontrado.' });
+    res.json(bucket);
+});
+
+app.get('/api/ranking', async (req, res) => {
+    const ranking = await db.all('SELECT name, (fish_small_qty+fish_leather_qty+fish_scale_qty) as qtd_total, peso_total FROM players ORDER BY peso_total DESC LIMIT 10');
+    res.json(ranking);
+});
+
+app.listen(3000, () => console.log('Servidor de Pesca Rodando na Porta 3000'));

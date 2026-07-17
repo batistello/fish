@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head><meta charset="UTF-8"><title>Pesca</title></head>
+<body>
+    <div id="painel-auth">
+        <input type="text" id="username" placeholder="Nome"><button onclick="login()">Entrar</button>
+    </div>
+    <div id="painel-jogo" style="display:none;">
+        <h2 id="lbl-jogador"></h2>
+        <div id="status-pesca"></div>
+        <canvas id="game-canvas" width="800" height="400" style="background:#7cd67c;"></canvas>
+        <h3>Ranking</h3>
+        <ul id="ranking-lista"></ul>
+    </div>
+    <script>
+        async function login() {
+            const name = document.getElementById('username').value;
+            const res = await fetch('/api/login', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name})});
+            const data = await res.json();
+            localStorage.setItem('token', data.token);
+            location.reload();
+        }
+        async function update() {
+            const token = localStorage.getItem('token');
+            if(!token) return;
+            const res = await fetch('/api/player/' + localStorage.getItem('nome'), { headers: {'Authorization': 'Bearer ' + token}});
+            const p = await res.json();
+            document.getElementById('status-pesca').innerText = `Peixes: ${p.fish_count || 0} | Equip: ${p.equipment || 'NENHUM'}`;
+            const rankRes = await fetch('/api/ranking');
+            const ranking = await rankRes.json();
+            document.getElementById('ranking-lista').innerHTML = ranking.map(r => `<li>${r.name}: ${r.fish_count}</li>`).join('');
+        }
+        if(localStorage.getItem('token')) {
+            document.getElementById('painel-auth').style.display='none';
+            document.getElementById('painel-jogo').style.display='block';
+            setInterval(update, 2000);
+        }
+    </script>
+</body>
+</html>
